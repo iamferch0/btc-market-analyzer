@@ -5,7 +5,7 @@ from pathlib import Path
 def get(path):
     for attempt in range(3):
         try:
-            req=urllib.request.Request("https://api.exchange.coinbase.com"+path,headers={"User-Agent":"BTC-Market-Analyzer/1.0"})
+            req=urllib.request.Request("https://api.exchange.coinbase.com"+path,headers={"User-Agent":"BTC-Market-Analyzer/2.0"})
             with urllib.request.urlopen(req,timeout=25) as r:
                 return json.load(r)
         except Exception:
@@ -35,6 +35,8 @@ def analyze(rows,g,now):
 
 def main():
     now=int(time.time()); report={"source":"Coinbase Exchange BTC-USD","utc":datetime.fromtimestamp(now,timezone.utc).isoformat(),"frames":{}}
+    report["version"]="2.0"
+    candles={}
     for label,g in [("1m",60),("5m",300),("15m",900),("1h",3600),("4h",14400)]:
         if g==14400:
             hourly=get("/products/BTC-USD/candles?granularity=3600")
@@ -48,9 +50,23 @@ def main():
                     rows.append([t,min(r[1] for r in rs),max(r[2] for r in rs),rs[0][3],rs[-1][4],sum(r[5] for r in rs)])
         else: rows=get(f"/products/BTC-USD/candles?granularity={g}")
         report["frames"][label]=analyze(rows,g,now)
+        if label in ("1m","5m"):
+            candles[label]=[{"start_utc":datetime.fromtimestamp(r[0],timezone.utc).isoformat(),"open":r[3],"high":r[2],"low":r[1],"close":r[4],"volume":r[5]} for r in sorted({r[0]:r for r in rows if r[0]+g<=now}.values())]
         time.sleep(.4)
     report["ticker"]=get("/products/BTC-USD/ticker")
     p=Path("data"); p.mkdir(exist_ok=True)
+    for label,records in candles.items():
+        dest=p/f"candles_{label}.csv"
+        merged={}
+        if dest.exists():
+            with dest.open() as f:
+                merged={r["start_utc"]:r for r in csv.DictReader(f)}
+        merged.update({r["start_utc"]:r for r in records})
+        with dest.open("w",newline="") as f:
+            w=csv.DictWriter(f,fieldnames=["start_utc","open","high","low","close","volume"])
+            w.writeheader()
+            w.writerows(merged[k] for k in sorted(merged))
+        report["frames"][label]["last_candle"]=records[-1]
     (p/"latest.json").write_text(json.dumps(report,indent=2))
     with (p/"history.csv").open("a",newline="") as f:
         w=csv.writer(f)
